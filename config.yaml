@@ -1,0 +1,13 @@
+APP_ENV: development
+PORT: ":8080"
+SERVICE: transcode-worker
+REGION: asia-south1
+PROJECT_ID: apex-494315
+SPANNER_DATABASE: projects/apex-494315/instances/apex-spanner-instance/databases/apex-database
+SUBSCRIPTION: projects/apex-494315/subscriptions/sub-transcode-worker
+PRIORITY_SUBSCRIPTION: projects/apex-494315/subscriptions/sub-transcode-worker-priority
+COMPLETION_TOPIC: projects/apex-494315/topics/transcode.job.completed
+OUTPUT_GCS_BUCKET: prj-apex-trancoded-data
+MAX_RENDITION_ATTEMPTS: 3
+FFMPEG_PATH: ffmpeg
+SEGMENT_DURATION: 6

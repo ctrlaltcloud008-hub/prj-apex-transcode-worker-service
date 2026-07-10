@@ -1,0 +1,107 @@
+service:
+  name: prj-apex-transcode-worker-service
+  team: APEX
+  language: go
+  runtime: gke
+  repo: github.com/ctrlaltcloud008-hub/prj-apex-transcode-worker-service
+  gcp_project: apex-494315
+  pipeline_stage: TRANSCODING
+  compute:
+    node_pool: transcode-spot-pool
+    spot: true
+    scaling:
+      autoscaler: keda
+      min_replicas: 0
+      max_replicas: 40
+      trigger: pubsub-subscription-backlog
+
+inbound:
+  api:
+    - path: /healthz
+      method: GET
+      auth: none
+      note: Liveness/health check.
+  pubsub:
+    - subscription: sub-transcode-worker
+      topic: transcode.job.requested
+      type: pull
+      payload: json
+      note: Standard per-rendition transcode work item. Streams the source from GCS through FFmpeg and writes HLS fMP4 segments back to GCS.
+      dlq_topic: video.dlq
+      ack_deadline_seconds: 600
+      max_delivery_attempts: 5
+    - subscription: sub-transcode-worker-priority
+      topic: transcode.job.requested.priority
+      type: pull
+      payload: json
+      note: Priority queue for premium users; pulled ahead of the standard subscription.
+      dlq_topic: video.dlq
+      ack_deadline_seconds: 600
+      max_delivery_attempts: 5
+      priority: high
+
+outbound:
+  api: []
+  pubsub:
+    - topic: transcode.job.completed
+      type: pull
+      payload: json
+      purpose: Announces a finished (or failed) rendition so the orchestrator can track completion and advance the video when all renditions finish.
+      dlq_topic: video.dlq
+
+infrastructure:
+  databases:
+    - type: spanner
+      instance: apex-spanner-instance
+      database: apex-database
+      schema_name: public
+      tables:
+        - name: transcode_jobs
+          access: read-write
+          operations: [select, update]
+          key_columns: [video_id, rendition_name]
+          description: Claims a PENDING job (PROCESSING with heartbeat), then marks it COMPLETED/FAILED with output location.
+        - name: transcode_outputs
+          access: write
+          operations: [insert]
+          key_columns: [video_id, profile, format]
+          description: Records the produced HLS rendition (m3u8 + fMP4 segment prefix) per profile.
+  gcs:
+    - bucket: prj-apex-upload-bucket
+      access: read
+      path_pattern: "{userID}/{videoID}/{fileName}"
+      storage_class: standard
+      region_type: regional
+      purpose: Streams the validated source object into FFmpeg.
+    - bucket: prj-apex-rendition-bucket
+      access: read-write
+      path_pattern: "{videoID}/{rendition}/"
+      storage_class: standard
+      region_type: regional
+      purpose: Writes HLS fMP4 segments and the per-rendition m3u8.
+
+pipeline:
+  outbox:
+    enabled: false
+  idempotency:
+    mechanism: deterministic_job_id
+    description: Work is keyed by (video_id, rendition_name); a conditional claim (WHERE status='PENDING') makes redelivery a no-op, and re-encode overwrites the deterministic GCS output path.
+  state_transitions: []
+
+observability:
+  logs:
+    provider: google-cloud-logging
+    structure: true
+    mandatory_fields: [service, region, app_env, event_type]
+  tracing:
+    provider: google-cloud-trace
+    propagation: w3c-transparent
+    via: http-header
+  alerts: []
+  slos: []
+
+depends_on:
+  - service: prj-apex-transcode-orchestrator-service
+    relationship: consumes_event_from
+    via: pubsub
+    topic: transcode.job.requested
